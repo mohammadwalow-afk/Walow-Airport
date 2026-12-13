@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#071225">
+<title>أجواء محمد</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{--bg:#071225;--card:#10213f;--line:#28447a;--txt:#eaf1ff;--mut:#93a7cf;--gold:#ffc94d;--blue:#4d8dff}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:var(--bg);color:var(--txt);font-family:system-ui,sans-serif}
+body{display:flex;flex-direction:column}
+header{padding:10px 14px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line)}
+h1{font-size:19px;color:var(--gold)}
+#status{font-size:12px;color:var(--mut)}
+#map{flex:1;min-height:200px;background:#0b1a33}
+.dark-tiles{filter:invert(1) hue-rotate(185deg) brightness(.9) contrast(.9)}
+.leaflet-control-layers{color:#111;direction:rtl}
+.leaflet-control-layers input{flex:none;margin-left:6px}
+.plane{font-size:24px;line-height:24px;color:var(--gold);text-shadow:0 0 4px #000;text-align:center}
+.plane.mine{color:#4dffa0;font-size:34px;line-height:34px}
+#panel{padding:10px 12px calc(10px + env(safe-area-inset-bottom));border-top:1px solid var(--line);max-height:48%;overflow:auto}
+.row{display:flex;gap:8px;margin-bottom:8px}
+input,select,button{font:inherit;color:var(--txt);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;min-width:0;flex:1}
+button{background:linear-gradient(135deg,var(--blue),#6c5cff);border:0;font-weight:700}
+button.gray{background:var(--card);border:1px solid var(--line);flex:0 0 auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin-bottom:8px;line-height:1.8;font-size:14px}
+.big{font-size:21px;color:#4dffa0;font-weight:700}
+.hide{display:none}
+small{color:var(--mut)}
+</style>
+</head>
+<body>
+<header><h1>✈️ أجواء محمد</h1><span id="status">جارٍ التحميل…</span></header>
+<div id="map"></div>
+<div id="panel">
+  <div class="row">
+    <input id="guest" placeholder="اسم الضيف">
+    <input id="flight" placeholder="رقم الرحلة TK312" dir="ltr">
+  </div>
+  <div class="row">
+    <select id="airport"></select>
+    <button id="track">متى يصلون؟</button>
+    <button id="stop" class="gray">✕</button>
+  </div>
+  <div id="mine" class="card hide"></div>
+  <div id="info" class="card hide"></div>
+  <small>للهواية والمتابعة فقط. أكد الموعد من المطار أو شركة الطيران. البيانات: airplanes.live / adsb.lol</small>
+</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const AIRPORTS={
+ "مطار بغداد":[33.2625,44.2346],"مطار أربيل":[36.2376,43.9632],
+ "مطار السليمانية":[35.5617,45.3167],"مطار البصرة":[30.5491,47.6621],
+ "مطار النجف":[31.9899,44.4043],"مطار الموصل":[36.3058,43.1474]};
+const AIRLINES={TK:"THY",VF:"TKJ",PC:"PGT",XQ:"SXS",LH:"DLH",EW:"EWG",OS:"AUA",LX:"SWR",KL:"KLM",HV:"TRA",AF:"AFR",BA:"BAW",SK:"SAS",AY:"FIN",SN:"BEL",LO:"LOT",A3:"AEE",DY:"NOZ",W6:"WZZ",FR:"RYR",QR:"QTR",EK:"UAE",EY:"ETD",FZ:"FDB",G9:"ABY",RJ:"RJA",ME:"MEA",MS:"MSR",SV:"SVA",KU:"KAC",IA:"IAW",IF:"FBA"};
+const store={get(k){try{return localStorage.getItem(k)||""}catch(e){return""}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+Object.keys(AIRPORTS).forEach(n=>$("airport").add(new Option(n,n)));
+if(AIRPORTS[store.get("airport")])$("airport").value=store.get("airport");
+$("guest").value=store.get("guest");$("flight").value=store.get("flight");
+
+const map=L.map("map",{zoomControl:false}).setView([33.5,44],6);
+const ESRI="https://server.arcgisonline.com/ArcGIS/rest/services/";
+const esri=(n,o)=>L.tileLayer(ESRI+n+"/MapServer/tile/{z}/{y}/{x}",Object.assign({maxZoom:18,attribution:"© Esri"},o));
+const bases={"🗺️ شوارع":esri("World_Street_Map"),"🌙 ليلية":esri("World_Street_Map",{className:"dark-tiles"}),
+ "🛰️ قمر صناعي":L.layerGroup([esri("World_Imagery"),esri("Reference/World_Boundaries_and_Places")])};
+let base=bases[store.get("map")]?store.get("map"):"🗺️ شوارع";
+bases[base].addTo(map);
+L.control.layers(bases,null,{position:"topright"}).addTo(map);
+map.on("baselayerchange",e=>store.set("map",e.name));
+
+let countries=null;
+fetch("https://cdn.jsdelivr.net/gh/nvkelso/natural-earth-vector@master/geojson/ne_110m_admin_0_countries.geojson")
+ .then(r=>r.json()).then(j=>countries=j.features).catch(()=>{});
+function inRing(x,y,r){let c=false;for(let i=0,j=r.length-1;i<r.length;j=i++){
+ const[a,b]=r[i],[d,e]=r[j];if((b>y)!==(e>y)&&x<(d-a)*(y-b)/(e-b)+a)c=!c}return c}
+function countryAt(lat,lon){
+ if(!countries)return "…";
+ for(const f of countries){const g=f.geometry;
+  const polys=g.type==="Polygon"?[g.coordinates]:g.coordinates;
+  if(polys.some(p=>inRing(lon,lat,p[0])&&!p.slice(1).some(h=>inRing(lon,lat,h))))return f.properties.NAME_AR||f.properties.NAME}
+ return "فوق البحر أو منطقة غير محددة"}
+
+// طلب واحد كل ثانية وربع احتراماً لحدود المصدر
+let chain=Promise.resolve();
+function api(a,b){
+ const run=async()=>{
+  for(const url of ["https://api.airplanes.live/v2/"+a,"https://api.adsb.lol/v2/"+b]){
+   try{const r=await fetch(url,{signal:AbortSignal.timeout(8000)});if(r.ok)return (await r.json()).ac||[]}catch(e){}
+  }
+  return null};
+ const p=chain.then(run);
+ chain=p.then(()=>new Promise(s=>setTimeout(s,1250)));
+ return p}
+
+const markers=new Map();let selected=null,selectedData=null,target="",myMarker=null,alerted=false,lastSeen=null;
+function icon(track,mine){const s=mine?34:24;return L.divIcon({className:"",iconSize:[s,s],
+ html:`<div class="plane${mine?" mine":""}" style="transform:rotate(${(track||0)-90}deg)">✈︎</div>`})}
+
+function showInfo(p){
+ if(p.lat==null)return;
+ const alt=p.alt_baro==="ground"?"على الأرض":p.alt_baro!=null?Math.round(p.alt_baro*.3048)+" متر":"—";
+ $("info").classList.remove("hide");
+ $("info").innerHTML=`<b dir="ltr">${esc((p.flight||p.r||p.hex||"").trim())}</b><br>
+ النوع: ${esc(p.desc||p.t||"غير معروف")}<br>يحلق فوق: <b>${esc(countryAt(p.lat,p.lon))}</b><br>
+ الارتفاع: ${alt} · السرعة: ${p.gs?Math.round(p.gs*1.852)+" كم/س":"—"}<br><span id="route"></span>`;
+ route((p.flight||"").trim())}
+
+const routes={};
+async function route(cs){
+ if(!cs)return;
+ if(!(cs in routes)){routes[cs]="";try{
+  const j=await(await fetch("https://api.adsbdb.com/v0/callsign/"+encodeURIComponent(cs))).json();
+  const f=j.response&&j.response.flightroute;
+  if(f)routes[cs]=`المسار المعتاد (قد لا يكون دقيقاً): ${f.origin.municipality} ← ${f.destination.municipality}`;
+ }catch(e){}}
+ const el=$("route");if(el&&selectedData&&(selectedData.flight||"").trim()===cs)el.textContent=routes[cs]}
+
+async function loadArea(){
+ const c=map.getCenter().wrap(),b=map.getBounds();
+ const nm=Math.min(250,Math.max(25,Math.round(c.distanceTo(b.getNorthEast())/1852)));
+ const la=c.lat.toFixed(3),lo=c.lng.toFixed(3);
+ const list=await api(`point/${la}/${lo}/${nm}`,`lat/${la}/lon/${lo}/dist/${nm}`);
+ if(!list){$("status").textContent="⚠️ تعذر الاتصال بمصدر البيانات";return}
+ const seen=new Set();
+ list.slice(0,250).forEach(p=>{
+  if(p.lat==null||(p.flight||"").trim()===target&&target)return;
+  seen.add(p.hex);let m=markers.get(p.hex);
+  if(!m){m=L.marker([p.lat,p.lon]).addTo(map).on("click",()=>{selected=p.hex;selectedData=m.p;showInfo(m.p)});markers.set(p.hex,m)}
+  m.p=p;m.setLatLng([p.lat,p.lon]).setIcon(icon(p.track,false));
+  if(p.hex===selected){selectedData=p;showInfo(p)}});
+ markers.forEach((m,h)=>{if(!seen.has(h)){m.remove();markers.delete(h)}});
+ $("status").textContent=`مباشر · ${seen.size} طائرة`}
+
+function toCallsign(v){
+ v=v.toUpperCase().replace(/[^A-Z0-9]/g,"");
+ if(/^[A-Z]{3}\d/.test(v))return v;
+ const code=AIRLINES[v.slice(0,2)];
+ return code?code+v.slice(2).replace(/^0+/,""):v}
+
+function beep(){try{const a=new AudioContext(),o=a.createOscillator();o.connect(a.destination);o.frequency.value=880;o.start();o.stop(a.currentTime+.6)}catch(e){}
+ navigator.vibrate&&navigator.vibrate([500,200,500])}
+
+async function loadMine(center){
+ const cs=target;if(!cs)return;
+ const list=await api("callsign/"+cs,"callsign/"+cs);
+ if(cs!==target)return;
+ const box=$("mine"),name=esc($("guest").value||"ضيفك");box.classList.remove("hide");
+ const p=list&&list.find(x=>x.lat!=null);
+ if(!p){
+  if(!list)box.innerHTML="⚠️ تعذر الاتصال، سأحاول مجدداً.";
+  else if(lastSeen)box.innerHTML=`انقطعت إشارة طائرة ${name}. آخر ظهور ${lastSeen}. ربما هبطت أو خرجت من التغطية.`;
+  else box.innerHTML=`لا أرى الرحلة <b dir="ltr">${esc(cs)}</b> الآن. ربما لم تقلع، أو هي خارج التغطية، أو رمزها على الرادار مختلف عن رقم التذكرة.`;
+  return}
+ lastSeen=new Date().toLocaleTimeString("ar-IQ",{hour:"2-digit",minute:"2-digit"});
+ const ll=[p.lat,p.lon],km=map.distance(ll,AIRPORTS[$("airport").value])/1000,speed=(p.gs||0)*1.852;
+ if(!myMarker)myMarker=L.marker(ll,{zIndexOffset:1000}).addTo(map).on("click",()=>{selected=p.hex;selectedData=myMarker.p;showInfo(myMarker.p)});
+ myMarker.p=p;myMarker.setLatLng(ll).setIcon(icon(p.track,true));
+ if(center)map.setView(ll,6);
+ let eta;
+ if(p.alt_baro==="ground")eta=km<10?"وصلوا إلى المطار 🎉":"الطائرة على الأرض";
+ else if(speed>200){const min=Math.round(km/speed*60)+10;
+  eta=`باقي تقريباً ${min>=60?Math.floor(min/60)+" ساعة و ":""}${min%60} دقيقة`}
+ else eta="الطائرة تقلع أو تهبط الآن";
+ box.innerHTML=`<div class="big">${eta}</div>${name} فوق <b>${esc(countryAt(p.lat,p.lon))}</b><br>
+ المسافة إلى ${esc($("airport").value)}: ${Math.round(km)} كم<br><small>التقدير على خط مستقيم، على افتراض أنها متجهة لهذا المطار. آخر تحديث ${lastSeen}</small>`;
+ if(!alerted&&km<300){alerted=true;beep()}}
+
+function reset(){target="";alerted=false;lastSeen=null;if(myMarker){myMarker.remove();myMarker=null}$("mine").classList.add("hide")}
+$("track").onclick=()=>{
+ const cs=toCallsign($("flight").value);if(!cs){$("flight").focus();return}
+ reset();target=cs;
+ ["guest","flight","airport"].forEach(k=>store.set(k,$(k).value));
+ $("mine").classList.remove("hide");$("mine").textContent="أبحث عن الطائرة…";
+ loadMine(true)};
+$("stop").onclick=()=>{reset();$("info").classList.add("hide");selected=null};
+
+async function loop(){
+ try{if(!document.hidden){await loadMine(false);await loadArea()}}catch(e){console.error(e)}
+ setTimeout(loop,7000)}
+loop();
+</script>
+</body>
+</html>
